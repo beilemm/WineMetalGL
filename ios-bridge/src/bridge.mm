@@ -10,6 +10,8 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <time.h>
+#include <unistd.h>
 #include <winemetalgl/driver.h>
 #include "gl_names.gen.h"
 
@@ -27,6 +29,10 @@ static wmgl_surface *g_surface = nullptr;
 static CAMetalLayer *g_layer = nil;
 static int g_width = 0, g_height = 0;
 static int g_unsupported_logged = 0;
+static unsigned g_swap_count = 0;
+static unsigned long long g_last_swap_ns = 0;
+
+static void start_watchdog(void);
 
 static void blog(const char *fmt, ...) {
     va_list ap;
@@ -151,6 +157,19 @@ static void create_context_locked(void) {
     }
     int ok = wmgl_make_current(g_ctx, g_surface, g_surface);
     blog("make current: %d, renderer: %s", ok, wmgl_renderer_string());
+    start_watchdog();
+}
+
+// Logs once, 15 s after the context exists, whether any frame was presented.
+static void *watchdog_main(void *) {
+    sleep(15);
+    blog("watchdog: %u frames presented so far", g_swap_count);
+    return nullptr;
+}
+
+static void start_watchdog(void) {
+    pthread_t thread;
+    if (pthread_create(&thread, nullptr, watchdog_main, nullptr) == 0) pthread_detach(thread);
 }
 
 static void ensure_context(void) {
@@ -178,12 +197,15 @@ extern "C" __attribute__((visibility("hidden"))) void *bridge_resolve(unsigned i
     return fn;
 }
 
-// Called by the Java mixin in front of every glfwSwapBuffers, on the render thread.
+// Called from the Java hooks, on the render thread. Several hooks may fire in
+// one frame, so calls closer than 2 ms to the previous one are ignored.
 BRIDGE_EXPORT void Java_winemetalgl_ios_Native_swap(void *env, void *cls) {
     if (!g_surface) return;
+    unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (g_last_swap_ns && now - g_last_swap_ns < 2000000ull) return;
+    g_last_swap_ns = now;
     @autoreleasepool {
-        static unsigned frame = 0;
-        if ((frame++ & 31) == 0 && g_layer) {
+        if ((g_swap_count & 31) == 0 && g_layer) {
             int w = 0, h = 0;
             layer_pixel_size(g_layer, &w, &h);
             if (w > 0 && h > 0 && (w != g_width || h != g_height)) {
@@ -194,6 +216,6 @@ BRIDGE_EXPORT void Java_winemetalgl_ios_Native_swap(void *env, void *cls) {
             }
         }
         int presented = wmgl_surface_swap(g_surface);
-        if (frame == 1) blog("first swap, presented=%d", presented);
+        if (g_swap_count++ == 0) blog("first swap, presented=%d", presented);
     }
 }
