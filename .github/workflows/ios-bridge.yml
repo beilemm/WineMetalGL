@@ -1,0 +1,44 @@
+name: iOS bridge (Fabric mod)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ios-bridge/**"
+      - ".github/workflows/ios-bridge.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build core, bridge and jar
+    runs-on: macos-26
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Check toolchain
+        run: |
+          cmake --version
+          ninja --version || brew install ninja
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build
+        run: bash ios-bridge/scripts/build.sh
+
+      - name: Upload mod jar and libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: winemetalgl-ios-bridge
+          path: ios-bridge/out/*
+          if-no-files-found: error
