@@ -39,6 +39,6 @@ javac --release 21 -proc:none -cp "$WORK/libs/fabric-loader.jar:$WORK/libs/spong
     -d "$WORK/classes" $(find "$ROOT/ios-bridge/mod/src" -name '*.java')
 cp -R "$WORK/classes/." "$WORK/jar/"
 cp "$ROOT/ios-bridge/mod/fabric.mod.json" "$ROOT/ios-bridge/mod/winemetalgl_ios.mixins.json" "$WORK/jar/"
-(cd "$WORK/jar" && jar cf "$OUT/winemetalgl-ios-0_2_0.jar" .)
+(cd "$WORK/jar" && jar cf "$OUT/winemetalgl-ios-0_2_1.jar" .)
 cp "$WORK/jar/natives/libwinemetalgl_gl.dylib" "$WORK/jar/natives/libwinemetalgl.dylib" "$OUT/"
 ls -l "$OUT"
