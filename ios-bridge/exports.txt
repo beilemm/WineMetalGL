@@ -1,0 +1,2 @@
+_gl*
+_Java_winemetalgl_ios_*
