@@ -1,0 +1,7 @@
+{
+  "required": false,
+  "package": "winemetalgl.ios.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["GlfwSwapMixin"],
+  "injectors": { "defaultRequire": 0 }
+}
