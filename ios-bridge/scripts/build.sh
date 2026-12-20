@@ -35,7 +35,7 @@ curl -fsSL -o "$WORK/libs/mixin-metadata.xml" \
 MIXIN_VERSION=$(sed -n 's:.*<release>\(.*\)</release>.*:\1:p' "$WORK/libs/mixin-metadata.xml" | head -1)
 curl -fsSL -o "$WORK/libs/sponge-mixin.jar" \
     "https://maven.fabricmc.net/net/fabricmc/sponge-mixin/$MIXIN_VERSION/sponge-mixin-$MIXIN_VERSION.jar"
-javac --release 21 -cp "$WORK/libs/fabric-loader.jar:$WORK/libs/sponge-mixin.jar" \
+javac --release 21 -proc:none -cp "$WORK/libs/fabric-loader.jar:$WORK/libs/sponge-mixin.jar" \
     -d "$WORK/classes" $(find "$ROOT/ios-bridge/mod/src" -name '*.java')
 cp -R "$WORK/classes/." "$WORK/jar/"
 cp "$ROOT/ios-bridge/mod/fabric.mod.json" "$ROOT/ios-bridge/mod/winemetalgl_ios.mixins.json" "$WORK/jar/"
