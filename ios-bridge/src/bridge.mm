@@ -70,6 +70,12 @@ static CAMetalLayer *find_metal_layer(void) {
     };
     if ([NSThread isMainThread]) work();
     else dispatch_sync(dispatch_get_main_queue(), work);
+    // A drawable that is smaller than the view must be stretched to fill it, never cropped.
+    if (best) {
+        void (^gravity)(void) = ^{ best.contentsGravity = kCAGravityResize; };
+        if ([NSThread isMainThread]) gravity();
+        else dispatch_sync(dispatch_get_main_queue(), gravity);
+    }
     return best;
 }
 
@@ -81,6 +87,23 @@ static void layer_pixel_size(CAMetalLayer *layer, int *w, int *h) {
     }
     *w = (int)s.width;
     *h = (int)s.height;
+}
+
+static int g_fit_logged = 0;
+
+// Minecraft sizes its viewport and GUI scale from its own framebuffer size. If the
+// CAMetalLayer drawable differs from it (for example after the launcher lowers the
+// render resolution), the game draws a bigger picture than the surface and the right
+// and bottom parts are cropped. Make the drawable exactly the game's framebuffer size;
+// the layer (contentsGravity = resize) then scales it to fill the screen.
+static void fit_layer_to_game(int w, int h) {
+    CGSize cur = g_layer.drawableSize;
+    if ((int)cur.width == w && (int)cur.height == h) return;
+    if (w > 16384 || h > 16384) return;
+    if (g_fit_logged++ < 8)
+        blog("game framebuffer %dx%d, layer drawable %dx%d: resizing the drawable", w, h,
+             (int)cur.width, (int)cur.height);
+    g_layer.drawableSize = CGSizeMake(w, h);
 }
 
 static int choose_pixel_format(void) {
@@ -197,22 +220,27 @@ extern "C" __attribute__((visibility("hidden"))) void *bridge_resolve(unsigned i
     return fn;
 }
 
-// Called from the Java hooks, on the render thread. Several hooks may fire in
-// one frame, so calls closer than 2 ms to the previous one are ignored.
-BRIDGE_EXPORT void Java_winemetalgl_ios_Native_swap(void *env, void *cls) {
+// Called from the Java hooks, on the render thread. fb_width/fb_height are the game's
+// framebuffer size in pixels (0 when unknown). Several hooks may fire in one frame, so
+// calls closer than 2 ms to the previous one are ignored.
+BRIDGE_EXPORT void Java_winemetalgl_ios_Native_swap(void *env, void *cls, int fb_width, int fb_height) {
     if (!g_surface) return;
     unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (g_last_swap_ns && now - g_last_swap_ns < 2000000ull) return;
     g_last_swap_ns = now;
     @autoreleasepool {
-        if ((g_swap_count & 31) == 0 && g_layer) {
-            int w = 0, h = 0;
-            layer_pixel_size(g_layer, &w, &h);
-            if (w > 0 && h > 0 && (w != g_width || h != g_height)) {
-                g_width = w;
-                g_height = h;
-                blog("window resized to %dx%d", w, h);
-                wmgl_surface_flush(g_surface, WMGL_FLUSH_UPDATED, w, h, 0);
+        if (g_layer) {
+            bool known = fb_width > 0 && fb_height > 0;
+            if (known) fit_layer_to_game(fb_width, fb_height);
+            if (known || (g_swap_count & 31) == 0) {
+                int w = 0, h = 0;
+                layer_pixel_size(g_layer, &w, &h);
+                if (w > 0 && h > 0 && (w != g_width || h != g_height)) {
+                    g_width = w;
+                    g_height = h;
+                    blog("window resized to %dx%d", w, h);
+                    wmgl_surface_flush(g_surface, WMGL_FLUSH_UPDATED, w, h, 0);
+                }
             }
         }
         int presented = wmgl_surface_swap(g_surface);
