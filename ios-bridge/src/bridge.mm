@@ -1,0 +1,199 @@
+// WineMetalGL iOS bridge.
+//
+// libwinemetalgl.dylib exports only the wmgl_* driver ABI. This library sits in
+// front of it for LWJGL: it exports every OpenGL entry point, creates the
+// WineMetalGL context on the first GL call (on the calling, i.e. render,
+// thread) and presents frames when Java calls Native.swap().
+#import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
+#import <UIKit/UIKit.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <winemetalgl/driver.h>
+#include "gl_names.gen.h"
+
+#define BRIDGE_EXPORT extern "C" __attribute__((visibility("default")))
+
+extern "C" {
+// Filled lazily by bridge_resolve; read by the generated stubs.
+__attribute__((visibility("hidden"))) void *bridge_slots[WMGL_BRIDGE_GL_COUNT];
+}
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool g_tried = false;
+static wmgl_context *g_ctx = nullptr;
+static wmgl_surface *g_surface = nullptr;
+static CAMetalLayer *g_layer = nil;
+static int g_width = 0, g_height = 0;
+static int g_unsupported_logged = 0;
+
+static void blog(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("[winemetalgl-bridge] ", stderr);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    fflush(stderr);
+    va_end(ap);
+}
+
+static CAMetalLayer *find_layer_in(CALayer *layer) {
+    if ([layer isKindOfClass:[CAMetalLayer class]]) return (CAMetalLayer *)layer;
+    for (CALayer *sub in layer.sublayers) {
+        CAMetalLayer *found = find_layer_in(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// The largest CAMetalLayer of the app's windows: the SDL window's Metal view.
+static CAMetalLayer *find_metal_layer(void) {
+    __block CAMetalLayer *best = nil;
+    void (^work)(void) = ^{
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                CAMetalLayer *layer = find_layer_in(window.layer);
+                if (!layer) continue;
+                if (!best || layer.bounds.size.width * layer.bounds.size.height >
+                                 best.bounds.size.width * best.bounds.size.height)
+                    best = layer;
+            }
+        }
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_sync(dispatch_get_main_queue(), work);
+    return best;
+}
+
+static void layer_pixel_size(CAMetalLayer *layer, int *w, int *h) {
+    CGSize s = layer.drawableSize;
+    if (s.width < 1 || s.height < 1) {
+        CGFloat scale = layer.contentsScale > 0 ? layer.contentsScale : 1;
+        s = CGSizeMake(layer.bounds.size.width * scale, layer.bounds.size.height * scale);
+    }
+    *w = (int)s.width;
+    *h = (int)s.height;
+}
+
+static int choose_pixel_format(void) {
+    wmgl_pixel_format formats[256];
+    unsigned onscreen = 0;
+    unsigned total = wmgl_get_pixel_formats(formats, 256, &onscreen);
+    if (total > 256) total = 256;
+    int best = 1, best_score = -1;
+    for (unsigned i = 0; i < total; i++) {
+        const wmgl_pixel_format &f = formats[i];
+        if (!f.draw_to_window || !f.double_buffer) continue;
+        int score = 0;
+        if (f.red_bits == 8 && f.green_bits == 8 && f.blue_bits == 8) score += 8;
+        if (f.alpha_bits == 8) score += 2;
+        if (f.depth_bits == 24) score += 4;
+        if (f.stencil_bits == 8) score += 4;
+        if (f.samples == 0 && f.sample_buffers == 0) score += 4;
+        if (!f.srgb_capable) score += 2;
+        if (!f.float_components) score += 4;
+        if (!f.stereo) score += 2;
+        if (!f.accum_bits) score += 1;
+        if (score > best_score) {
+            best_score = score;
+            best = (int)i + 1;
+        }
+    }
+    blog("pixel format %d of %u (score %d)", best, total, best_score);
+    return best;
+}
+
+static void create_context_locked(void) {
+    wmgl_log_set_host("Minecraft", "iOS bridge");
+    int rc = wmgl_initialize(WMGL_DRIVER_ABI_VERSION);
+    if (rc != 0) {
+        blog("wmgl_initialize failed: %d", rc);
+        return;
+    }
+    int format = choose_pixel_format();
+
+    g_layer = find_metal_layer();
+    if (g_layer) {
+        layer_pixel_size(g_layer, &g_width, &g_height);
+        blog("found CAMetalLayer %dx%d", g_width, g_height);
+        g_surface = wmgl_surface_create_window((__bridge void *)g_layer, format, g_width, g_height);
+    } else {
+        blog("no CAMetalLayer found, using an offscreen surface (nothing will be shown)");
+        g_surface = wmgl_surface_create_pbuffer(format, 1280, 720);
+    }
+    if (!g_surface) {
+        blog("surface creation failed");
+        return;
+    }
+
+    int core_major = 3, core_minor = 3, compat_major = 0, compat_minor = 0;
+    wmgl_max_versions(&core_major, &core_minor, &compat_major, &compat_minor);
+    blog("core profile up to %d.%d", core_major, core_minor);
+
+    // WGL_CONTEXT_MAJOR/MINOR_VERSION_ARB, PROFILE_MASK (core), FLAGS (forward compatible).
+    int full[] = {0x2091, core_major, 0x2092, core_minor, 0x9126, 0x1, 0x2094, 0x2, 0};
+    int no_flags[] = {0x2091, core_major, 0x2092, core_minor, 0x9126, 0x1, 0};
+    int error = 0;
+    g_ctx = wmgl_context_create(format, nullptr, full, &error);
+    if (!g_ctx) {
+        blog("context create (forward compatible) failed: %d", error);
+        g_ctx = wmgl_context_create(format, nullptr, no_flags, &error);
+    }
+    if (!g_ctx) {
+        blog("context create (core) failed: %d", error);
+        g_ctx = wmgl_context_create(format, nullptr, nullptr, &error);
+    }
+    if (!g_ctx) {
+        blog("context create failed: %d", error);
+        return;
+    }
+    int ok = wmgl_make_current(g_ctx, g_surface, g_surface);
+    blog("make current: %d, renderer: %s", ok, wmgl_renderer_string());
+}
+
+static void ensure_context(void) {
+    pthread_mutex_lock(&g_lock);
+    if (!g_tried) {
+        g_tried = true;
+        @autoreleasepool {
+            create_context_locked();
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+static long bridge_unsupported(void) { return 0; }
+
+extern "C" __attribute__((visibility("hidden"))) void *bridge_resolve(unsigned index) {
+    ensure_context();
+    void *fn = index < WMGL_BRIDGE_GL_COUNT ? wmgl_get_proc_address(bridge_gl_names[index]) : nullptr;
+    if (!fn) {
+        if (g_unsupported_logged++ < 20)
+            blog("unsupported GL function: %s", index < WMGL_BRIDGE_GL_COUNT ? bridge_gl_names[index] : "?");
+        fn = (void *)&bridge_unsupported;
+    }
+    if (index < WMGL_BRIDGE_GL_COUNT) __atomic_store_n(&bridge_slots[index], fn, __ATOMIC_RELEASE);
+    return fn;
+}
+
+// Called by the Java mixin in front of every glfwSwapBuffers, on the render thread.
+BRIDGE_EXPORT void Java_winemetalgl_ios_Native_swap(void *env, void *cls) {
+    if (!g_surface) return;
+    @autoreleasepool {
+        static unsigned frame = 0;
+        if ((frame++ & 31) == 0 && g_layer) {
+            int w = 0, h = 0;
+            layer_pixel_size(g_layer, &w, &h);
+            if (w > 0 && h > 0 && (w != g_width || h != g_height)) {
+                g_width = w;
+                g_height = h;
+                blog("window resized to %dx%d", w, h);
+                wmgl_surface_flush(g_surface, WMGL_FLUSH_UPDATED, w, h, 0);
+            }
+        }
+        int presented = wmgl_surface_swap(g_surface);
+        if (frame == 1) blog("first swap, presented=%d", presented);
+    }
+}
