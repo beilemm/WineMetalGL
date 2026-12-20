@@ -1,12 +1,15 @@
 package winemetalgl.ios;
 
+import java.lang.reflect.Method;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Native entry points of libwinemetalgl_gl.dylib. */
 public final class Native {
     private static final Set<String> SEEN = ConcurrentHashMap.newKeySet();
-    private static volatile int lastWidth = 0, lastHeight = 0;
+    private static Method getInstance, getWindow, getWidth, getHeight;
+    private static boolean lookupFailed = false;
+    private static boolean sizeLogged = false;
 
     private Native() {}
 
@@ -16,19 +19,46 @@ public final class Native {
      */
     public static native void swap(int framebufferWidth, int framebufferHeight);
 
-    /** Called by hooks that do not know the framebuffer size: reuses the last known one. */
-    public static void hook(String name) {
-        hook(name, 0, 0);
-    }
-
     /** Called by the hooks: logs each hook once, then presents. */
-    public static void hook(String name, int framebufferWidth, int framebufferHeight) {
+    public static void hook(String name) {
         if (!Loader.bridgeLoaded) return;
         if (SEEN.add(name)) System.out.println("[winemetalgl] swap hook active: " + name);
-        if (framebufferWidth > 0 && framebufferHeight > 0) {
-            lastWidth = framebufferWidth;
-            lastHeight = framebufferHeight;
+        int w = 0, h = 0;
+        int[] size = gameFramebufferSize();
+        if (size != null) {
+            w = size[0];
+            h = size[1];
         }
-        swap(lastWidth, lastHeight);
+        swap(w, h);
+    }
+
+    /** Minecraft.getInstance().getWindow().getWidth()/getHeight(), found by reflection. */
+    private static int[] gameFramebufferSize() {
+        if (lookupFailed) return null;
+        try {
+            if (getWindow == null) {
+                Class<?> mc = Class.forName("net.minecraft.client.Minecraft");
+                getInstance = mc.getMethod("getInstance");
+                getWindow = mc.getMethod("getWindow");
+                Class<?> win = getWindow.getReturnType();
+                getWidth = win.getMethod("getWidth");
+                getHeight = win.getMethod("getHeight");
+            }
+            Object game = getInstance.invoke(null);
+            if (game == null) return null;
+            Object window = getWindow.invoke(game);
+            if (window == null) return null;
+            int w = ((Number) getWidth.invoke(window)).intValue();
+            int h = ((Number) getHeight.invoke(window)).intValue();
+            if (!sizeLogged) {
+                sizeLogged = true;
+                System.out.println("[winemetalgl] game framebuffer size source OK: " + w + "x" + h);
+            }
+            return new int[] {w, h};
+        } catch (Throwable t) {
+            lookupFailed = true;
+            System.out.println("[winemetalgl] cannot read the game framebuffer size: " + t);
+            return null;
+        }
     }
 }
