@@ -2,6 +2,7 @@ package winemetalgl.ios;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -12,6 +13,9 @@ public final class Loader implements PreLaunchEntrypoint {
     /** True once the bridge is loaded; the swap mixin does nothing before that. */
     public static volatile boolean bridgeLoaded = false;
 
+    /** Absolute path of the extracted bridge dylib; GlCreateMixin loads LWJGL's GL from it. */
+    public static volatile String bridgePath = null;
+
     @Override
     public void onPreLaunch() {
         try {
@@ -21,12 +25,36 @@ public final class Loader implements PreLaunchEntrypoint {
             Path bridge = extract("/natives/libwinemetalgl_gl.dylib", dir);
             System.load(core.toString());
             System.load(bridge.toString());
+
+            // The launcher may already have set org.lwjgl.opengl.libname (for example to its own
+            // libtglmt.dylib). Log it, then take it over.
+            System.out.println("[winemetalgl] org.lwjgl.opengl.libname was: "
+                    + System.getProperty("org.lwjgl.opengl.libname"));
             System.setProperty("org.lwjgl.opengl.libname", bridge.toString());
+            bridgePath = bridge.toString();
+            setLwjglConfiguration(bridgePath);
+
             bridgeLoaded = true;
             System.out.println("[winemetalgl] bridge loaded: " + bridge);
         } catch (Throwable t) {
             System.out.println("[winemetalgl] failed to load the libraries: " + t);
             t.printStackTrace();
+        }
+    }
+
+    /**
+     * LWJGL caches a Configuration value after its first read. Set it explicitly as well, so a
+     * value read before this entrypoint cannot win. Reflection: LWJGL is not a compile dependency.
+     */
+    private static void setLwjglConfiguration(String path) {
+        try {
+            Class<?> cfg = Class.forName("org.lwjgl.system.Configuration");
+            Object option = cfg.getField("OPENGL_LIBRARY_NAME").get(null);
+            Method set = cfg.getMethod("set", Object.class);
+            set.invoke(option, path);
+            System.out.println("[winemetalgl] LWJGL Configuration.OPENGL_LIBRARY_NAME set");
+        } catch (Throwable t) {
+            System.out.println("[winemetalgl] could not set LWJGL Configuration (property is still set): " + t);
         }
     }
 
