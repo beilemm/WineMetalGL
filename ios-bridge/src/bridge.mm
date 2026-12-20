@@ -44,6 +44,11 @@ static void blog(const char *fmt, ...) {
     va_end(ap);
 }
 
+// Proves in latestlog.txt that the dylib was loaded and that its stderr reaches the log.
+__attribute__((constructor)) static void bridge_loaded_marker(void) {
+    blog("bridge dylib loaded");
+}
+
 static CAMetalLayer *find_layer_in(CALayer *layer) {
     if ([layer isKindOfClass:[CAMetalLayer class]]) return (CAMetalLayer *)layer;
     for (CALayer *sub in layer.sublayers) {
@@ -208,7 +213,13 @@ static void ensure_context(void) {
 
 static long bridge_unsupported(void) { return 0; }
 
+static bool g_first_call_logged = false;
+
 extern "C" __attribute__((visibility("hidden"))) void *bridge_resolve(unsigned index) {
+    if (!g_first_call_logged) {
+        g_first_call_logged = true;
+        blog("first GL call: %s", index < WMGL_BRIDGE_GL_COUNT ? bridge_gl_names[index] : "?");
+    }
     ensure_context();
     void *fn = index < WMGL_BRIDGE_GL_COUNT ? wmgl_get_proc_address(bridge_gl_names[index]) : nullptr;
     if (!fn) {
