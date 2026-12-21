@@ -6,6 +6,8 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT="$ROOT/ios-bridge/out"
 WORK="$ROOT/build/ios-bridge"
 LOADER_VERSION=${LOADER_VERSION:-0.20.1}
+MOD_VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/ios-bridge/mod/fabric.mod.json" | head -1)
+JAR_NAME="winemetalgl-ios-legacy-$(echo "$MOD_VERSION" | tr '.-' '__').jar"
 rm -rf "$OUT" "$WORK"; mkdir -p "$OUT" "$WORK/libs" "$WORK/classes" "$WORK/jar/natives"
 
 echo "== 1/3 iOS core (libwinemetalgl.dylib)"
@@ -39,6 +41,7 @@ javac --release 21 -proc:none -cp "$WORK/libs/fabric-loader.jar:$WORK/libs/spong
     -d "$WORK/classes" $(find "$ROOT/ios-bridge/mod/src" -name '*.java')
 cp -R "$WORK/classes/." "$WORK/jar/"
 cp "$ROOT/ios-bridge/mod/fabric.mod.json" "$ROOT/ios-bridge/mod/winemetalgl_ios.mixins.json" "$WORK/jar/"
-(cd "$WORK/jar" && jar cf "$OUT/winemetalgl-ios-0_2_2.jar" .)
+(cd "$WORK/jar" && jar cf "$OUT/$JAR_NAME" .)
 cp "$WORK/jar/natives/libwinemetalgl_gl.dylib" "$WORK/jar/natives/libwinemetalgl.dylib" "$OUT/"
+echo "jar: $JAR_NAME"
 ls -l "$OUT"
