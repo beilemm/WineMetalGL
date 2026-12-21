@@ -2,6 +2,6 @@
   "required": false,
   "package": "winemetalgl.ios.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["GlCreateMixin", "SdlSwapMixin", "GlfwSwapMixin", "WindowSwapMixin"],
+  "mixins": ["GlCreateMixin", "GlfwSwapMixin"],
   "injectors": { "defaultRequire": 0 }
 }
