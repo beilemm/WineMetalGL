@@ -258,3 +258,9 @@ BRIDGE_EXPORT void Java_winemetalgl_ios_Native_swap(void *env, void *cls, int fb
         if (g_swap_count++ == 0) blog("first swap, presented=%d", presented);
     }
 }
+
+// Creates the context eagerly, on the calling (render) thread. Idempotent.
+BRIDGE_EXPORT int Java_winemetalgl_ios_Native_ensureContext(void *env, void *cls) {
+    ensure_context();
+    return g_ctx != nullptr ? 1 : 0;
+}
