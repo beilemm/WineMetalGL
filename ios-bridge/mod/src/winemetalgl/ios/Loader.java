@@ -36,10 +36,44 @@ public final class Loader implements PreLaunchEntrypoint {
 
             bridgeLoaded = true;
             System.out.println("[winemetalgl] bridge loaded: " + bridge);
+            startHangDiagnostics();
         } catch (Throwable t) {
             System.out.println("[winemetalgl] failed to load the libraries: " + t);
             t.printStackTrace();
         }
+    }
+
+    /**
+     * Diagnostics for "stuck on the Mojang logo": 30 s and 90 s after launch, print what the
+     * render thread and the loader/worker threads are doing, so latestlog.txt shows the blocker.
+     */
+    private static void startHangDiagnostics() {
+        Thread t = new Thread(() -> {
+            long[] delaysMs = {30_000L, 60_000L};
+            for (long delay : delaysMs) {
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                dumpThreads();
+            }
+        }, "winemetalgl-diagnostics");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void dumpThreads() {
+        StringBuilder sb = new StringBuilder("[winemetalgl] thread dump (hang diagnostics)\n");
+        for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+            String name = e.getKey().getName();
+            if (!(name.startsWith("Render") || name.startsWith("Worker") || name.startsWith("Sound")
+                    || name.startsWith("Download") || name.startsWith("Server") || name.equals("main"))) continue;
+            StackTraceElement[] st = e.getValue();
+            sb.append("  \"").append(name).append("\" state=").append(e.getKey().getState()).append('\n');
+            for (int i = 0; i < Math.min(st.length, 14); i++) sb.append("      at ").append(st[i]).append('\n');
+        }
+        System.out.println(sb);
     }
 
     /**
