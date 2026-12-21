@@ -19,6 +19,12 @@ public final class Native {
      */
     public static native void swap(int framebufferWidth, int framebufferHeight);
 
+    /**
+     * Creates the WineMetalGL context on the calling thread now (it is otherwise created lazily
+     * on the first GL call). Returns 1 if a context exists afterwards.
+     */
+    public static native int ensureContext();
+
     /** Called by the hooks: logs each hook once, then presents. */
     public static void hook(String name) {
         if (!Loader.bridgeLoaded) return;
