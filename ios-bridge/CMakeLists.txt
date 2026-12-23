@@ -11,6 +11,10 @@ if(NOT WMGL_CORE_DYLIB)
 endif()
 set(WMGL_REGISTRY "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/khronos/gl.xml")
 
+if(NOT EXISTS "$ENV{JAVA_HOME}/include/jni.h")
+    message(FATAL_ERROR "Set JAVA_HOME to a JDK (jni.h is needed)")
+endif()
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${GEN_DIR}")
@@ -27,7 +31,8 @@ add_library(winemetalgl_gl SHARED
     "${GEN_DIR}/gl_exports.gen.S"
     "${GEN_DIR}/gl_names.gen.h")
 target_include_directories(winemetalgl_gl PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../include" "${GEN_DIR}")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../include" "${GEN_DIR}"
+    "$ENV{JAVA_HOME}/include" "$ENV{JAVA_HOME}/include/darwin")
 target_compile_options(winemetalgl_gl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_link_libraries(winemetalgl_gl PRIVATE "${WMGL_CORE_DYLIB}"
     "-framework Foundation" "-framework UIKit" "-framework QuartzCore")
