@@ -25,6 +25,9 @@ public final class Native {
      */
     public static native int ensureContext();
 
+    /** Applies WINEMETALGL_NAME=value lines; call before the context exists. */
+    public static native void applyConfig(String text);
+
     /** Called by the hooks: logs each hook once, then presents. */
     public static void hook(String name) {
         if (!Loader.bridgeLoaded) return;

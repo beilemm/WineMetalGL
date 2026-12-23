@@ -3,9 +3,11 @@ package winemetalgl.ios;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.entrypoint.PreLaunchEntrypoint;
 
 /** Extracts and loads the WineMetalGL libraries before the game starts. */
@@ -25,6 +27,7 @@ public final class Loader implements PreLaunchEntrypoint {
             Path bridge = extract("/natives/libwinemetalgl_gl.dylib", dir);
             System.load(core.toString());
             System.load(bridge.toString());
+            applyConfigFile();
 
             // The launcher may already have set org.lwjgl.opengl.libname (for example to its own
             // libtglmt.dylib). Log it, then take it over.
@@ -39,6 +42,35 @@ public final class Loader implements PreLaunchEntrypoint {
         } catch (Throwable t) {
             System.out.println("[winemetalgl] failed to load the libraries: " + t);
             t.printStackTrace();
+        }
+    }
+
+    private static final String DEFAULT_CONFIG = String.join("\n",
+            "# WineMetalGL iOS settings. Add a leading # to turn a line off, then restart.",
+            "#",
+            "# Automatic MetalFX: set any resolution in the launcher and the picture",
+            "# is upscaled to the screen. 0 turns it off.",
+            "WINEMETALGL_IOS_UPSCALE=1",
+            "#",
+            "# Frame rate limit",
+            "#WINEMETALGL_MAX_FRAME_RATE=60",
+            "#",
+            "# Apple's Metal performance HUD",
+            "WINEMETALGL_IOS_HUD=1",
+            "");
+
+    /** Reads config/winemetalgl.conf, writing a commented template on first launch. */
+    private static void applyConfigFile() {
+        try {
+            Path file = FabricLoader.getInstance().getConfigDir().resolve("winemetalgl.conf");
+            if (!Files.exists(file)) {
+                Files.createDirectories(file.getParent());
+                Files.write(file, DEFAULT_CONFIG.getBytes(StandardCharsets.UTF_8));
+            }
+            Native.applyConfig(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+            System.out.println("[winemetalgl] config read: " + file);
+        } catch (Throwable t) {
+            System.out.println("[winemetalgl] could not apply the config: " + t);
         }
     }
 
