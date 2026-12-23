@@ -7,6 +7,9 @@
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#include <jni.h>
+#include <math.h>
+#include <stdlib.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -111,6 +114,36 @@ static void fit_layer_to_game(int w, int h) {
     g_layer.drawableSize = CGSizeMake(w, h);
 }
 
+// Automatic MetalFX (on unless WINEMETALGL_IOS_UPSCALE=0): whatever resolution the
+// launcher gives the game, the frame is upscaled to the screen's native pixels.
+static bool upscale_enabled(void) {
+    const char *v = getenv("WINEMETALGL_IOS_UPSCALE");
+    return !v || v[0] != '0';
+}
+
+static int g_out_width = 0, g_out_height = 0;
+
+// The layer's size in native screen pixels (the launcher may lower contentsScale).
+static void update_output_size(CAMetalLayer *layer) {
+    void (^work)(void) = ^{
+        CGFloat scale = UIScreen.mainScreen.nativeScale;
+        g_out_width = (int)lround(layer.bounds.size.width * scale);
+        g_out_height = (int)lround(layer.bounds.size.height * scale);
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_sync(dispatch_get_main_queue(), work);
+}
+
+// Apple's Metal performance HUD (FPS, GPU time, memory) on the game's layer.
+static void apply_hud(CAMetalLayer *layer) {
+    const char *v = getenv("WINEMETALGL_IOS_HUD");
+    if (!layer || !v || v[0] != '1') return;
+    void (^work)(void) = ^{ layer.developerHUDProperties = @{@"mode": @"default"}; };
+    if ([NSThread isMainThread]) work();
+    else dispatch_sync(dispatch_get_main_queue(), work);
+    blog("Metal performance HUD requested");
+}
+
 static int choose_pixel_format(void) {
     wmgl_pixel_format formats[256];
     unsigned onscreen = 0;
@@ -146,12 +179,15 @@ static void create_context_locked(void) {
         blog("wmgl_initialize failed: %d", rc);
         return;
     }
+    // A fixed factor would multiply the automatic output size.
+    unsetenv("WINEMETALGL_METALFX");
     int format = choose_pixel_format();
 
     g_layer = find_metal_layer();
     if (g_layer) {
         layer_pixel_size(g_layer, &g_width, &g_height);
         blog("found CAMetalLayer %dx%d", g_width, g_height);
+        apply_hud(g_layer);
         g_surface = wmgl_surface_create_window((__bridge void *)g_layer, format, g_width, g_height);
     } else {
         blog("no CAMetalLayer found, using an offscreen surface (nothing will be shown)");
@@ -242,10 +278,18 @@ BRIDGE_EXPORT void Java_winemetalgl_ios_Native_swap(void *env, void *cls, int fb
     @autoreleasepool {
         if (g_layer) {
             bool known = fb_width > 0 && fb_height > 0;
-            if (known) fit_layer_to_game(fb_width, fb_height);
+            bool upscale = known && upscale_enabled();
+            if (upscale) {
+                // Refreshed now and then, to follow rotation and window changes.
+                if (g_out_width <= 0 || (g_swap_count & 63) == 0) update_output_size(g_layer);
+                upscale = g_out_width >= fb_width && g_out_height >= fb_height;
+            }
+            if (known)
+                fit_layer_to_game(upscale ? g_out_width : fb_width, upscale ? g_out_height : fb_height);
+            wmgl_surface_set_output(g_surface, upscale ? g_out_width : 0, upscale ? g_out_height : 0);
             if (known || (g_swap_count & 31) == 0) {
-                int w = 0, h = 0;
-                layer_pixel_size(g_layer, &w, &h);
+                int w = fb_width, h = fb_height;
+                if (!known) layer_pixel_size(g_layer, &w, &h);
                 if (w > 0 && h > 0 && (w != g_width || h != g_height)) {
                     g_width = w;
                     g_height = h;
@@ -257,6 +301,15 @@ BRIDGE_EXPORT void Java_winemetalgl_ios_Native_swap(void *env, void *cls, int fb
         int presented = wmgl_surface_swap(g_surface);
         if (g_swap_count++ == 0) blog("first swap, presented=%d", presented);
     }
+}
+
+// Applies config/winemetalgl.conf. Must run before the context is created.
+BRIDGE_EXPORT void Java_winemetalgl_ios_Native_applyConfig(JNIEnv *env, jclass cls, jstring text) {
+    if (!text) return;
+    const char *chars = env->GetStringUTFChars(text, nullptr);
+    if (!chars) return;
+    wmgl_apply_game_settings(chars);
+    env->ReleaseStringUTFChars(text, chars);
 }
 
 // Creates the context eagerly, on the calling (render) thread. Idempotent.
