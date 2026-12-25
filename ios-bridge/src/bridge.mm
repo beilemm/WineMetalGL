@@ -8,6 +8,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #include <jni.h>
+#include <atomic>
 #include <math.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -52,39 +53,79 @@ __attribute__((constructor)) static void bridge_loaded_marker(void) {
     blog("bridge dylib loaded");
 }
 
-static CAMetalLayer *find_layer_in(CALayer *layer) {
-    if ([layer isKindOfClass:[CAMetalLayer class]]) return (CAMetalLayer *)layer;
-    for (CALayer *sub in layer.sublayers) {
-        CAMetalLayer *found = find_layer_in(sub);
-        if (found) return found;
-    }
-    return nil;
+static bool usable_layer(CALayer *layer) {
+    return !layer.hidden && layer.opacity > 0.01f && layer.bounds.size.width >= 1 &&
+           layer.bounds.size.height >= 1;
 }
 
-// The largest CAMetalLayer of the app's windows: the SDL window's Metal view.
+// Visits every visible CAMetalLayer and keeps the largest (ties: the first found).
+static void find_layer_in(CALayer *layer, CAMetalLayer *__strong *best, CGFloat *best_area) {
+    if (!usable_layer(layer)) return;
+    if ([layer isKindOfClass:[CAMetalLayer class]]) {
+        CGFloat area = layer.bounds.size.width * layer.bounds.size.height;
+        if (area > *best_area) {
+            *best_area = area;
+            *best = (CAMetalLayer *)layer;
+        }
+    }
+    for (CALayer *sub in layer.sublayers) find_layer_in(sub, best, best_area);
+}
+
+// The layer to attach to. Nothing on it is changed here.
 static CAMetalLayer *find_metal_layer(void) {
     __block CAMetalLayer *best = nil;
     void (^work)(void) = ^{
+        CAMetalLayer *found = nil;
+        CGFloat area = 0;
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
             if (![scene isKindOfClass:[UIWindowScene class]]) continue;
             for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-                CAMetalLayer *layer = find_layer_in(window.layer);
-                if (!layer) continue;
-                if (!best || layer.bounds.size.width * layer.bounds.size.height >
-                                 best.bounds.size.width * best.bounds.size.height)
-                    best = layer;
+                if (window.hidden) continue;
+                find_layer_in(window.layer, &found, &area);
             }
         }
+        best = found;
     };
     if ([NSThread isMainThread]) work();
     else dispatch_sync(dispatch_get_main_queue(), work);
-    // A drawable that is smaller than the view must be stretched to fill it, never cropped.
-    if (best) {
-        void (^gravity)(void) = ^{ best.contentsGravity = kCAGravityResize; };
-        if ([NSThread isMainThread]) gravity();
-        else dispatch_sync(dispatch_get_main_queue(), gravity);
-    }
     return best;
+}
+
+static CALayer *g_host = nil; // the launcher's layer that ours is attached to
+
+static void on_main(void (^work)(void)) {
+    if ([NSThread isMainThread]) work();
+    else dispatch_sync(dispatch_get_main_queue(), work);
+}
+
+// A private CAMetalLayer inside the launcher's one, so the two renderers never share
+// drawables. Index 0 keeps it below any subviews of the host (on-screen controls).
+// WINEMETALGL_IOS_OWN_LAYER=0 draws into the launcher's layer as before.
+static CAMetalLayer *attach_own_layer(CAMetalLayer *host) {
+    const char *v = getenv("WINEMETALGL_IOS_OWN_LAYER");
+    if (!host) return nil;
+    if (v && v[0] == '0') {
+        on_main(^{ host.contentsGravity = kCAGravityResize; });
+        return host;
+    }
+    __block CAMetalLayer *own = nil;
+    on_main(^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        own = [CAMetalLayer layer];
+        own.name = @"winemetalgl";
+        own.frame = host.bounds;
+        own.contentsScale = host.contentsScale;
+        own.contentsGravity = kCAGravityResize;
+        own.opaque = YES;
+        if (host.drawableSize.width >= 1 && host.drawableSize.height >= 1)
+            own.drawableSize = host.drawableSize;
+        [host insertSublayer:own atIndex:0];
+        [CATransaction commit];
+    });
+    g_host = host;
+    blog("own layer attached to %s", NSStringFromClass([host class]).UTF8String);
+    return own;
 }
 
 static void layer_pixel_size(CAMetalLayer *layer, int *w, int *h) {
@@ -106,7 +147,8 @@ static int g_fit_logged = 0;
 // the layer (contentsGravity = resize) then scales it to fill the screen.
 static void fit_layer_to_game(int w, int h) {
     CGSize cur = g_layer.drawableSize;
-    if ((int)cur.width == w && (int)cur.height == h) return;
+    // 1 px jitter (1584x730 <-> 1585x731) is not worth a drawable reallocation.
+    if (abs((int)cur.width - w) <= 1 && abs((int)cur.height - h) <= 1) return;
     if (w > 16384 || h > 16384) return;
     if (g_fit_logged++ < 8)
         blog("game framebuffer %dx%d, layer drawable %dx%d: resizing the drawable", w, h,
@@ -121,7 +163,7 @@ static bool upscale_enabled(void) {
     return !v || v[0] != '0';
 }
 
-static int g_out_width = 0, g_out_height = 0;
+static std::atomic<int> g_out_width{0}, g_out_height{0};
 
 // The layer's size in native screen pixels (the launcher may lower contentsScale).
 static void update_output_size(CAMetalLayer *layer) {
@@ -132,6 +174,25 @@ static void update_output_size(CAMetalLayer *layer) {
     };
     if ([NSThread isMainThread]) work();
     else dispatch_sync(dispatch_get_main_queue(), work);
+}
+
+// Follows rotation and scale changes without blocking the render thread.
+static void refresh_layers_async(void) {
+    CALayer *host = g_host;
+    CAMetalLayer *own = g_layer;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (host && own != host &&
+            (!CGRectEqualToRect(own.frame, host.bounds) || own.contentsScale != host.contentsScale)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            own.frame = host.bounds;
+            own.contentsScale = host.contentsScale;
+            [CATransaction commit];
+        }
+        CGFloat scale = UIScreen.mainScreen.nativeScale;
+        g_out_width = (int)lround(own.bounds.size.width * scale);
+        g_out_height = (int)lround(own.bounds.size.height * scale);
+    });
 }
 
 // Apple's Metal performance HUD (FPS, GPU time, memory) on the game's layer.
@@ -183,7 +244,7 @@ static void create_context_locked(void) {
     unsetenv("WINEMETALGL_METALFX");
     int format = choose_pixel_format();
 
-    g_layer = find_metal_layer();
+    g_layer = attach_own_layer(find_metal_layer());
     if (g_layer) {
         layer_pixel_size(g_layer, &g_width, &g_height);
         blog("found CAMetalLayer %dx%d", g_width, g_height);
@@ -277,16 +338,17 @@ BRIDGE_EXPORT void Java_winemetalgl_ios_Native_swap(void *env, void *cls, int fb
     g_last_swap_ns = now;
     @autoreleasepool {
         if (g_layer) {
+            if ((g_swap_count & 31) == 0) refresh_layers_async();
             bool known = fb_width > 0 && fb_height > 0;
             bool upscale = known && upscale_enabled();
             if (upscale) {
                 // Refreshed now and then, to follow rotation and window changes.
-                if (g_out_width <= 0 || (g_swap_count & 63) == 0) update_output_size(g_layer);
+                if (g_out_width <= 0) update_output_size(g_layer);
                 upscale = g_out_width >= fb_width && g_out_height >= fb_height;
             }
             if (known)
-                fit_layer_to_game(upscale ? g_out_width : fb_width, upscale ? g_out_height : fb_height);
-            wmgl_surface_set_output(g_surface, upscale ? g_out_width : 0, upscale ? g_out_height : 0);
+                fit_layer_to_game(upscale ? g_out_width.load() : fb_width, upscale ? g_out_height.load() : fb_height);
+            wmgl_surface_set_output(g_surface, upscale ? g_out_width.load() : 0, upscale ? g_out_height.load() : 0);
             if (known || (g_swap_count & 31) == 0) {
                 int w = fb_width, h = fb_height;
                 if (!known) layer_pixel_size(g_layer, &w, &h);
