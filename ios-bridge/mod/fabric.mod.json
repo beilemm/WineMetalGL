@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "winemetalgl_ios",
-  "version": "0.3.0",
+  "version": "0.3.5",
   "name": "WineMetalGL iOS",
   "environment": "client",
   "entrypoints": { "preLaunch": ["winemetalgl.ios.Loader"] },
