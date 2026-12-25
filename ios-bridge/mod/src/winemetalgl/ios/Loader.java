@@ -56,7 +56,10 @@ public final class Loader implements PreLaunchEntrypoint {
             "#WINEMETALGL_MAX_FRAME_RATE=60",
             "#",
             "# Apple's Metal performance HUD",
-            "WINEMETALGL_IOS_HUD=1",
+            "WINEMETALGL_IOS_HUD=0",
+            "#",
+            "# Draw into the mod's own layer. Set to 0 if a launcher shows a wrong picture.",
+            "WINEMETALGL_IOS_OWN_LAYER=1",
             "");
 
     /** Reads config/winemetalgl.conf, writing a commented template on first launch. */

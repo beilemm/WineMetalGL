@@ -28,6 +28,23 @@ public final class Native {
     /** Applies WINEMETALGL_NAME=value lines; call before the context exists. */
     public static native void applyConfig(String text);
 
+    private static final boolean BLOCK_LAUNCHER_SWAP =
+            !"false".equals(System.getProperty("winemetalgl.blockLauncherSwap"));
+    private static boolean blockLogged = false;
+
+    /**
+     * Called by the GLFW/SDL hooks after presenting. True when the launcher's own swap must be
+     * skipped so that its renderer does not draw over ours. Render thread only.
+     */
+    public static boolean blockLauncherSwap(String name) {
+        if (!BLOCK_LAUNCHER_SWAP || !Loader.bridgeLoaded || ensureContext() != 1) return false;
+        if (!blockLogged) {
+            blockLogged = true;
+            System.out.println("[winemetalgl] launcher swap blocked at " + name);
+        }
+        return true;
+    }
+
     /** Called by the hooks: logs each hook once, then presents. */
     public static void hook(String name) {
         if (!Loader.bridgeLoaded) return;
