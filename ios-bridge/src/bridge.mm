@@ -101,12 +101,46 @@ static void on_main(void (^work)(void)) {
 // A private CAMetalLayer inside the launcher's one, so the two renderers never share
 // drawables. Index 0 keeps it below any subviews of the host (on-screen controls).
 // WINEMETALGL_IOS_OWN_LAYER=0 draws into the launcher's layer as before.
-static CAMetalLayer *attach_own_layer(CAMetalLayer *host) {
+// Launchers on non-Metal renderers (OSMesa/Zink) have no CAMetalLayer at all. Then the
+// host is the game's surface view (a class named *SurfaceView), else the key window's root view.
+static UIView *find_surface_view(UIView *view) {
+    if (view.hidden || view.bounds.size.width < 1 || view.bounds.size.height < 1) return nil;
+    if ([NSStringFromClass([view class]) hasSuffix:@"SurfaceView"]) return view;
+    for (UIView *sub in view.subviews) {
+        UIView *found = find_surface_view(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static CALayer *find_fallback_host(void) {
+    __block CALayer *host = nil;
+    on_main(^{
+        UIView *root = nil;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                if (window.hidden) continue;
+                UIView *found = find_surface_view(window);
+                if (found) {
+                    host = found.layer;
+                    return;
+                }
+                if (window.isKeyWindow) root = window.rootViewController.view;
+            }
+        }
+        host = root.layer;
+    });
+    return host;
+}
+
+static CAMetalLayer *attach_own_layer(CALayer *host) {
     const char *v = getenv("WINEMETALGL_IOS_OWN_LAYER");
     if (!host) return nil;
-    if (v && v[0] == '0') {
+    BOOL metal = [host isKindOfClass:[CAMetalLayer class]];
+    if (metal && v && v[0] == '0') {
         on_main(^{ host.contentsGravity = kCAGravityResize; });
-        return host;
+        return (CAMetalLayer *)host;
     }
     __block CAMetalLayer *own = nil;
     on_main(^{
@@ -115,12 +149,15 @@ static CAMetalLayer *attach_own_layer(CAMetalLayer *host) {
         own = [CAMetalLayer layer];
         own.name = @"winemetalgl";
         own.frame = host.bounds;
-        own.contentsScale = host.contentsScale;
+        own.contentsScale = metal ? host.contentsScale : UIScreen.mainScreen.nativeScale;
         own.contentsGravity = kCAGravityResize;
         own.opaque = YES;
-        if (host.drawableSize.width >= 1 && host.drawableSize.height >= 1)
-            own.drawableSize = host.drawableSize;
-        [host insertSublayer:own atIndex:0];
+        CGSize size = metal ? ((CAMetalLayer *)host).drawableSize : CGSizeZero;
+        if (size.width >= 1 && size.height >= 1) own.drawableSize = size;
+        // A plain view draws the launcher's picture in its own layer: ours goes over its
+        // sublayers. In a Metal host, index 0 keeps subviews (controls) above ours.
+        if (metal) [host insertSublayer:own atIndex:0];
+        else [host addSublayer:own];
         [CATransaction commit];
     });
     g_host = host;
@@ -182,11 +219,12 @@ static void refresh_layers_async(void) {
     CAMetalLayer *own = g_layer;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (host && own != host &&
-            (!CGRectEqualToRect(own.frame, host.bounds) || own.contentsScale != host.contentsScale)) {
+            (!CGRectEqualToRect(own.frame, host.bounds) ||
+             ([host isKindOfClass:[CAMetalLayer class]] && own.contentsScale != host.contentsScale))) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             own.frame = host.bounds;
-            own.contentsScale = host.contentsScale;
+            if ([host isKindOfClass:[CAMetalLayer class]]) own.contentsScale = host.contentsScale;
             [CATransaction commit];
         }
         CGFloat scale = UIScreen.mainScreen.nativeScale;
@@ -244,7 +282,9 @@ static void create_context_locked(void) {
     unsetenv("WINEMETALGL_METALFX");
     int format = choose_pixel_format();
 
-    g_layer = attach_own_layer(find_metal_layer());
+    CALayer *host = find_metal_layer();
+    if (!host) host = find_fallback_host();
+    g_layer = attach_own_layer(host);
     if (g_layer) {
         layer_pixel_size(g_layer, &g_width, &g_height);
         blog("found CAMetalLayer %dx%d", g_width, g_height);
