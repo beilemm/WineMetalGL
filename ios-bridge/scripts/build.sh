@@ -39,7 +39,7 @@ javac --release 21 -proc:none -cp "$WORK/libs/fabric-loader.jar:$WORK/libs/spong
     -d "$WORK/classes" $(find "$ROOT/ios-bridge/mod/src" -name '*.java')
 cp -R "$WORK/classes/." "$WORK/jar/"
 cp "$ROOT/ios-bridge/mod/fabric.mod.json" "$ROOT/ios-bridge/mod/winemetalgl_ios.mixins.json" "$WORK/jar/"
-(cd "$WORK/jar" && jar cf "$OUT/winemetalgl-ios-0_3_5.jar" .)
+(cd "$WORK/jar" && jar cf "$OUT/winemetalgl-ios-0_3_6.jar" .)
 # Java agent: shader packs see MC_OS_WINDOWS instead of MC_OS_MAC
 bash "$ROOT/Game Specific Patched Files/Minecraft (Java Edition)/build-agent.sh" "$OUT/wmgl-shader-os.jar"
 cp "$WORK/jar/natives/libwinemetalgl_gl.dylib" "$WORK/jar/natives/libwinemetalgl.dylib" "$OUT/"
