@@ -35,7 +35,7 @@ target_include_directories(winemetalgl_gl PRIVATE
     "$ENV{JAVA_HOME}/include" "$ENV{JAVA_HOME}/include/darwin")
 target_compile_options(winemetalgl_gl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_link_libraries(winemetalgl_gl PRIVATE "${WMGL_CORE_DYLIB}"
-    "-framework Foundation" "-framework UIKit" "-framework QuartzCore")
+    "-framework Foundation" "-framework UIKit" "-framework QuartzCore" "-framework CoreGraphics")
 target_link_options(winemetalgl_gl PRIVATE
     "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/exports.txt"
     "LINKER:-rpath,@loader_path")
