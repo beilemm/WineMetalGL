@@ -12,3 +12,10 @@ What differs from main:
   stays on the Mojang logo, the dump in latestlog.txt shows what the render and worker threads
   are blocked on.
 - Jar name: `winemetalgl-ios-legacy-<version>.jar`.
+
+## 0.3.6-legacy.1
+
+Ported from main 0.3.6: own CAMetalLayer (with a fallback host), automatic MetalFX upscaling,
+`config/winemetalgl.conf`, Metal HUD, launcher swap blocking, shader OS agent.
+Not ported: the SDL3 and `com.mojang.blaze3d` mixins (they cannot apply to GLFW versions).
+The mod is now compiled for Java 8 bytecode (was 21).
